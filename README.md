@@ -2,148 +2,156 @@
 
 ## What is TriAID?
 
-Our concept is very simple. Students can get lost or confused while studying a subject, but do not ask for help. We thought of creating a system that would be able to step in if a student is having a hard time and want some help.
+Our concept is very simple. Students can get lost or confused while studying a subject, but do not ask for help. We thought of creating a system that would be able to step in if a student is having a hard time.
 
-We are going to do this in three parts:
+We do this in three parts:
 
-1. Computer Vision (James): Looks at a student webcam video and generates some scores on boredom, confusion, etc.
-2. Middle Model (Jayden): assembles those scores and attempts to determine if the system should follow up with the student.
-3. LLM (Brett): Would give the student some assistance if there was a need to check-in.
-
-It's not that we want to interrupt the moment they get confused, we want it to check-in when it's natural to do so.
+1. Computer Vision (James): Looks at a student's webcam feed and generates emotion scores.
+2. Middle Model (Jayden): Takes those scores and determines whether the system should check in with the student.
+3. LLM (Brett): Provides assistance based on the decision made by the middle model.
 
 ## Team Members
 
 | Name | Part of Project |
 | --- | --- |
 | James Martin | Computer Vision |
-| Jayden Allen | Neural Network / GRU Middle Model |
+| Jayden Allen | Logistic Regression Middle Model |
 | Brett Raheem | Large Language Model |
 
-## How It Is Supposed To Work
+## How It Works
 
 ```text
 Student's webcam
-|
-v
+       |
+       v
 Computer Vision (James)
-Gets boredom, engagement, confusion, and frustration scores
-|
-v
+Boredom, engagement, confusion, and frustration scores
+       |
+       v
 Middle Model (Jayden)
-Decides if we should check in
-|
-v
+Check in or stay quiet
+       |
+       v
 LLM (Brett)
-Is available to support the student
+Tutor response
 ```
 
-This is how everything is going to stitch together. It's not a finished, live pipeline yet.
+We have combined all three parts in our Final Ensemble notebook. The live demo displays the webcam feed, emotion scores, intervention decision, and tutor response. An intervention decision is made approximately every 10 seconds when a face is detected.
 
 ## Our Models
 
 ### Computer Vision - James
 
-James is working on the computer vision portion. This will be what supplies the middle model with emotion scores.
+This model supplies the middle model with the four emotion scores.
 
-- My model uses OpenCV's face detection software as well as MobileNetV2 and a small neural net to output emotional scores.
-- To run: open the notebook in Colab w/ the T4 GPU selected and set DEMO_MODE = True -> allows testing without DAiSEE,
-  for full use, download DAiSEE (info down below), upload the complete or partial set to your Drive, and run through the code cells.
-  IMPORTANT: if run with DEMO_MODE = False, Colab will prompt you to connect your Drive to search for DAiSEE 
-- So far, testing has yielded these results: 56.75% accuracy, 0.184 MAE, 8-12 FPS.
-- The notebook has extra markdown cells for further clarification.
+- Uses OpenCV's Haar cascade for face detection and a pretrained MobileNetV2 for feature extraction.
+- Takes 16 evenly spaced frames per training clip and extracts 1,280 features per frame.
+- Uses an ensemble of three neural network heads trained with different seeds.
+- Uses weighted binary cross-entropy to account for the uneven distribution of ratings and balanced MAE to select the best model weights.
+- Tunes the cutoffs for high emotion ratings using F1 on the validation set.
+- Reuses the nearest detected face box when possible during extraction and the last detected box during live scoring.
 
-  While far from perfect (mostly due to DAiSEE confusion & frustration labeling flaws) the code should be in a stable condition. 
+The trained weights and extracted features can be reused without retraining the model. The final presentation reports accuracy around 50-57% and an average MAE of 0.426. One of the main difficulties we ran into was the large number of zero ratings for confusion and frustration in DAiSEE.
 
 ### Middle Model - Jayden
 
-So this is my component which is the middle model. Based on these four numbers from the emotion labels, it determines whether the student gets a small check-in. I am using a GRU with 32 hidden units with a simple extra rule.
+The middle model determines whether the student should get a small check-in based on the four emotion scores. The original model used a GRU with 32 hidden units and an extra rule, but was replaced with logistic regression for the final model.
 
-Here are the main details:
+Three approaches were tested:
 
-- Inputs: boredom, engagement, confusion and frustration in that order.
-- Scores: each is 0-3. I am normalising them by dividing through by 3 for the model.
-- Network: 4 inputs, 32 GRU hidden units, Layer Norm, 0.1 dropout, and one yes/no output.
-- Training: AdamW, 0.003, 0.03, 70 epochs, Patience 7.
-- Testing: five of the student-grouped folds, with groups set aside for tuning and calibration.
-- Extra rule: Check in if the GRU score reaches its cutoff, or if confusion or frustration is at least 2.
+- Plain logistic: Standardizes the four emotion scores.
+- Quadratic logistic: Adds squared values and interactions between the scores.
+- Rank logistic: Uses a quantile transformation based on the distribution of each score.
 
-The other thing to note is that this model only receives one set of four scores per clip (T=1). Though I did incorporate a GRU, this version hasn't learned how a student's emotion fluctuates over time yet. That's something I plan to add in the future.
+The model was evaluated using four-fold stratified, learner-grouped cross-validation within each of the three score groups. A probability of 0.5 or higher is considered a check-in.
 
-This output is a small python dictionary with step_in (true, false) and intervention_level. Level 0 is no check in, and level 1 is a gentle check in. We haven't trained it to predict levels 2 or 3.
+| Model | MiddleModelFINAL.ipynb | Final Ensemble |
+| --- | ---: | ---: |
+| Plain logistic | 57.2% | 54.6% |
+| Quadratic logistic | 54.6% | 55.9% |
+| Rank logistic | 60.5% | 62.5% |
 
-I got this piece up and running and have run it on the scores of the data set. I also need to run it on the real CV predictions from James and pass the output back to Brett.
+The ensemble results were saved using scikit-learn 1.6.1 in Google Colab, running the ensemble model elsewhere may give different results. Rank logistic performed the best in both notebooks and exceeded our original goal of 60% accuracy. Always choosing to stay quiet would give an accuracy of 55.3%.
+
+For the live demo, we average the predicted probabilities from four rank logistic models. The function predict_intervention() takes boredom, engagement, confusion, and frustration (on a scale of 0-3) and returns a dictionary with step_in, intervention_level, and check_in_score. 
 
 ### LLM - Brett
 
-Brett is handling the LLM portion, which would reply if the middle model checks in.
+The LLM portion of the project handles the assistance given to the student. The tutor uses intervention prompts to determine how much help to give:
 
-- What Model it is and how it works: The LLM is in NLG terms, the surface realisation layer for our overall model. It provides the test taker an interactive tutor through which they may type prompts and receive responses. The GRU passes the LLM a tuple, step_in(true,false) as put earlier. As long as the first value of the tuple is true, the intervention level is considered. The intervention level is from 0-3:
-- 0 means stay quiet
-- 1 means gentle check in
-- 2 means offer a hint
-- 3 means offer guided help.
-  
-The notebook within the LLM branch is the baseline model. It is a standard single-LLM approach. This approach uses an  intervention level prompt + system prompt to assist students. My model is called Dynamic Learner Modelling, and aims to change this into: intervention level prompt + intervention-style prompt + system prompt. The current approach to deriving the intervention-style prompt consists of four steps, and an additional "evaluator" LLM. The approach so far is:
-1) Difficulty Diagnosis: For a given topic, the various areas to assist in are authored in advance. An "evaluation" LLM separate from the tutor reads the conversation and ranks the test-taker's need for assistance in that area using a 0-1 scale per subject, stored as a dictionary. For example {conceptual:0.2, syntatic:0.5, for-loops:0.0}.
-2) Answer Evaluator: The evaluator LLM takes a given answer from the test-taker, the correct answer, and measures the "correctness" of the test taker's answer using a 0-1 scale. 
-3) Learner Modelling: Combines answer evaluation and difficulty scores into one assistance score, then uses an exponential weighted moving average(EWMA) to re-rank the assistance score. The current formula is A = 1 - (w1*Ds - w2*Cs). A is the final assistance score. w1 and w2 are the weights for the Difficulty Diagnosis and Answer Evaluator scores, respectively. Ds is the difficulty level of that subject and Cs is the level of answer correctness for the same subject.
-The EWMA is calculated as S = w*Ac + (1-w)*(S-1). w is the recency weight, Ac is the latest answer correctness score, and (S-1) is the previous EWMA score. This outputs a final assistance weight from 0-1.
-6) Document Planning: Deterministic, uses the assistance weight to select system-prompts that rate at what level assistance should be given. This intervention-style is added in addition to the one that corresponds with the intervention level.
-    
-   -0-0.25: No additional assistance.
-   -0.251-0.5: Small hint, no explaination.
-   -0.51-0.75: Mid-level hint, small explaination. 
-   -0.751-1: Beginner level explanation.
-   
-8) Surface Realisation: The tutor LLM generates the final output using the intervention_level + intervention_style +  system prompt.
+- 0: Stay quiet
+- 1: Gentle check-in
+- 2: Offer a hint
+- 3: Offer guided help
 
-Notes: My overall approach is inspired by NLG in that it conducts the process of converting internal data into natural language by breaking down the issue into distinct steps. Because the test-taker can enter any inputs (and language is uncountably infinite), traditional, deterministc NLG approaches would fall short both in processing test-taker input as well as generating output. Thus LLMs are used instead. The "evaluator" LLM is not the same as the tutor LLM. There is no hallucination protection; a RAG approach is not used as highly-trained models have sufficient and correct knowledge of python. It will be difficult to assess if the system is indeed superior to the baseline, as this would require quantifying the quality of a conversation. 
+The separate LLM work explores Dynamic Learner Modelling. This approach uses an evaluator LLM to identify areas of difficulty and evaluate answers, an exponentially weighted moving average (EWMA) to track the learner, and a tutor LLM to generate responses based on the level and style of assistance needed.
 
-- How to run it: First, you will require an API key and to add that key as a Secret within Google Collab. Assuming this is done, Open the notebook "LLM experiment V1.ipynb" in Google Collab. Run all cells in top-down order. The cell containing "========== INTERACTIVE LLM TESTING ==========" will be where you can conversate with the agent. The very last cell will export the conversation as a CSV for analysis. 
-- Results so far: Only the baseline model is integrated enough to produce responses. Not all tokens are compatible with CSV and not all questions receive a response from the model. Nevertheless, the tutor is able to work given a sufficiently large model. 
-- Problems or limitations: The Answer evaluator currently uses hardcoded questions and answers, and the scores have been pretty consistent across code and non-code questions and answers. To support free-form conversation however, answer detection, and question detection will need to be implemented. Learner modelling EWMA(exponential weighted moving average) scores are not commensurate with test taker strengths and difficulties. A better algorithm will be required. Finally, measuring the Dynamic Learner Modelling's helpfulnees requires a corpus of about 7 long conversations (conversations exceeding 20 turns) in order for there to be enough data. This means testing the system with a new set of hyperparameters - or changing the questions asked - becomes a major commitment.
+In the Final Ensemble, we use Gemini through OpenRouter. The demo uses a sample Python problem involving a loop that adds up numbers in a list. If the middle model decides to check in, the tutor offers assistance. Otherwise, it generates a short message indicating that the system chose to stay quiet.
 
 ## Dataset
 
-We are using DAiSEE, which contains the student videos, and labels of boredom, engagement, confusion, and frustration. All the labels are scored from 0-3.
+We use DAiSEE, which contains student videos labeled for boredom, engagement, confusion, and frustration on a scale of 0-3.
 
-Dataset page: https://people.iith.ac.in/vineethnb/resources/daisee/index.html
+Dataset: https://people.iith.ac.in/vineethnb/resources/daisee/index.html (consent required)
 
-It doesn't tell the model clearly if the tutor should intervene, so we watched 274 of the clips from 69 students in the training set and provided our own check-in labels:
+DAiSEE does not tell us whether a tutor should intervene, so we originally watched 274 clips from 69 students and provided our own check-in labels. For the final middle model, we reviewed and consolidated conflicting labels.
 
-| Our label | Nos. Of clips |
-| --- | ---: |
-| Check in | 100 |
-| Stay quiet | 174 |
-| Total | 274 |
+| Our label | Original clips | Final clips |
+| --- | ---: | ---: |
+| Check in | 100 | 68 |
+| Stay quiet | 174 | 84 |
+| Total | 274 | 152 |
 
-We matched the label to the DAiSEE emotion scores using the clip ID. These are our evaluations after watching the clips, not evidence that those students really did need help. 
+The final 152 records are embedded in the middle model notebooks.
 
 ## What Each Person Worked On
 
-**James Martin:** 
--Built & tested the Computer Vision model
--Uploaded and tested reduced testset of DAiSEE
--Uploaded and implemented full DAiSEE set
--Assisting Jayden with extra labeling
+**James Martin:**
+- Built and tested the computer vision model.
+- Worked with the DAiSEE dataset and extracted facial features.
+- Implemented the ensemble, weighted loss, balanced MAE, and emotion cutoffs.
+- Worked on live webcam scoring and assisted with labeling.
 
 **Jayden Allen:**
-- Built and tested the GRU middle model and the extra check-in rule.
-- Watched and labeled 274 DAiSEE clips.
-- Worked on the labeling setup and the notebook.
-- Compared different GRU versions, a simple rule, and other baselines.
-- Used student-grouped testing and fixed a class-weight mismatch between training and tuning.
-- Worked on moving the notebook to Colab.
-- Made the `step_in` / `intervention_level` output for the future LLM connection.
+- Built and tested the original GRU and the final logistic regression models.
+- Watched and labeled DAiSEE clips and reviewed conflicting labels.
+- Compared three preprocessing approaches using learner-grouped cross-validation.
+- Developed the predict_intervention() function for the ensemble.
+- Worked on the middle model's integration and evaluation.
 
-**Brett Raheem:** 
-- Build and tested baseline LLM model, providing team-wide API key.
-- Assisting with dataset labelling. 
-- Developing Dynamic Learner Modelling. 
-- Created repo
- 
+**Brett Raheem:**
+- Built and tested the baseline LLM.
+- Worked on Dynamic Learner Modelling and the evaluator and tutor prompts.
+- Assisted with dataset labeling and created the repository.
+- Worked on the tutor portion of the ensemble.
 
 ## How to Run
-All models were built using Python 3 and can be run in Google Colab. Open the preferred model notebook in Colab (you can find the models on their respected branch), upload the required DAiSEE dataset and `observer_annotations.csv` file to Google Drive, and make sure the file paths match your folders. Once everything is set up, run the notebook cells in order to train and test the model and view the results.
-### Dataset Website (Consent Required): https://people.iith.ac.in/vineethnb/resources/daisee/
+
+All three models were built using Python 3 in Google Colab. The individual notebooks can be run separately using their respective setup instructions.
+
+### Final Ensemble
+
+1. Open the Final Ensemble notebook in Colab. A T4 GPU is recommended for CV training.
+2. Set the paths in the settings cell to the corresponding files. The default locations are:
+
+   | File or directory | Default path |
+   | --- | --- |
+   | DAiSEE | `/content/drive/MyDrive/DAiSEE` |
+   | Extracted features | `/content/drive/MyDrive/daisee_feats` |
+   | Model weights | `/content/drive/MyDrive/emotion_ensemble.pt` |
+   | Training statistics | `/content/drive/MyDrive/triaid_run_stats.json` |
+
+3. Use scikit-learn 1.6.1 to reproduce the saved ensemble results. Other dependencies include NumPy, pandas, matplotlib, tqdm, PyTorch, torchvision, OpenCV 4, and `openai`.
+4. Set `OPENROUTER_API_KEY` in Colab Secrets for the tutor.
+5. Keep `DEMO_MODE`, `RUN_EXTRACTION`, and `RUN_TRAINING` set to `False` to load the saved weights.
+6. Run the notebook cells in order, ending with the Final Live Demo cell.
+
+To retrain the CV model, set `RUN_TRAINING = True`. Training requires the DAiSEE label CSVs and extracted features. If the features are not available, set `RUN_EXTRACTION = True` and provide the DAiSEE videos as well. The training statistics file is optional. Setting `DEMO_MODE = True` uses an untrained head for testing the pipeline without the saved weights.
+
+The standalone `MiddleModelFINAL.ipynb` contains its own data and does not require the CV weights or tutor API.
+
+## Limitations and Future Work
+
+The CV model's scores are estimates of how a student is feeling, and the middle model was trained on a fairly small dataset. We also have not tested whether the tutor actually improves student learning.
+
+If we continue working on TriAID, we would like to improve the accuracy of our models, collect more intervention data, improve the speed of live predictions, let students enter their own problems in the live demo, and test the system with more students.
