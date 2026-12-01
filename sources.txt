@@ -1,0 +1,5 @@
+https://www.geeksforgeeks.org/python/python-variables/
+https://www.geeksforgeeks.org/python/loops-in-python/
+https://www.w3schools.com/python/python_lists.asp
+https://www.w3schools.com/python/python_lists.asp
+https://docs.python.org/3/tutorial/controlflow.html
